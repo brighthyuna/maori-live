@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>모루라이브 관리자</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="/style.css" />
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+<header>
+  <span>⚙️ 모루라이브 관리자</span>
+  <span class="badge"><span class="liveDot"></span><span id="liveState">OFF</span> · <span id="viewerCount">0</span>명</span>
+</header>
+
+<main class="grid">
+  <section class="card">
+    <h2>방송 설정</h2>
+    <input id="liveTitle" placeholder="방송 제목" />
+    <textarea id="notice" placeholder="공지"></textarea>
+    <input id="account" placeholder="입금 계좌" />
+    <button id="saveSettingsBtn">방송 설정 저장</button>
+
+    <h2>상품 등록/수정</h2>
+    <div class="row">
+      <input id="pid" placeholder="코드" />
+      <input id="pcategory" placeholder="카테고리" />
+    </div>
+    <input id="pname" placeholder="상품명" />
+    <div class="row">
+      <input id="pcolor" placeholder="색상" />
+      <input id="poption" placeholder="옵션/사이즈" />
+    </div>
+    <div class="row">
+      <input id="pprice" type="number" placeholder="가격" />
+      <input id="pstock" type="number" placeholder="재고" />
+    </div>
+    <input id="pchest" placeholder="가슴단면" />
+    <input id="pimage" placeholder="이미지 URL" />
+    <button id="saveProductBtn">상품 저장</button>
+
+    <h2>상품 목록</h2>
+    <div id="products"></div>
+  </section>
+
+  <section class="card">
+    <h2>주문 목록</h2>
+    <div id="orders"></div>
+  </section>
+</main>
+
+<script>
+const socket = io();
+
+socket.on("live:state", state => {
+  document.getElementById("viewerCount").textContent = state.viewerCount || 0;
+  document.getElementById("liveState").textContent = state.liveOnline ? "LIVE" : "OFF";
+});
+
+socket.on("settings:update", s => {
+  liveTitle.value = s.liveTitle || "";
+  notice.value = s.notice || "";
+  account.value = s.account || "";
+});
+
+document.getElementById("saveSettingsBtn").onclick = async () => {
+  await fetch("/api/settings", {
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({
+      liveTitle: liveTitle.value,
+      notice: notice.value,
+      account: account.value
+    })
+  });
+  alert("방송 설정 저장 완료");
+};
+
+document.getElementById("saveProductBtn").onclick = async () => {
+  const payload = {
+    id: pid.value.trim(),
+    name: pname.value.trim(),
+    color: pcolor.value.trim(),
+    option: poption.value.trim(),
+    price: Number(pprice.value),
+    stock: Number(pstock.value),
+    category: pcategory.value.trim(),
+    chest: pchest.value.trim(),
+    imageUrl: pimage.value.trim()
+  };
+
+  const res = await fetch("/api/products", {
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+
+  if (!res.ok) alert(data.error || "저장 실패");
+  else {
+    alert("상품 저장 완료");
+    pid.value = pname.value = pcolor.value = poption.value = pprice.value = pstock.value = pcategory.value = pchest.value = pimage.value = "";
+  }
+};
+
+socket.on("products:update", products => {
+  document.getElementById("products").innerHTML = products.map(p => `
+    <div class="product">
+      ${p.imageUrl ? `<img class="thumb" src="${p.imageUrl}">` : `<div class="thumb">NO</div>`}
+      <div>
+        <b>${p.id} · ${p.name}</b><br>
+        <span class="muted">${p.category} · ${p.color} ${p.option} · 재고 ${p.stock}</span><br>
+        ${Number(p.price).toLocaleString()}원
+      </div>
+      <button class="secondary" onclick="editProduct('${p.id}')">수정</button>
+    </div>
+  `).join("");
+  window.latestProducts = products;
+});
+
+function editProduct(id) {
+  const p = window.latestProducts.find(x => x.id === id);
+  if (!p) return;
+  pid.value = p.id;
+  pname.value = p.name;
+  pcolor.value = p.color || "";
+  poption.value = p.option || "";
+  pprice.value = p.price || 0;
+  pstock.value = p.stock || 0;
+  pcategory.value = p.category || "";
+  pchest.value = p.chest || "";
+  pimage.value = p.imageUrl || "";
+  scrollTo(0,0);
+}
+
+socket.on("orders:update", orders => {
+  document.getElementById("orders").innerHTML = orders.map(o => `
+    <div class="order">
+      <b>${o.id}</b><br>
+      ${o.handle} · ${Number(o.total).toLocaleString()}원 · ${o.status}<br>
+      <span class="muted">${o.items.map(i => `${i.name} ${i.color} ${i.option} x${i.qty}`).join("<br>")}</span>
+    </div>
+  `).join("") || "<p class='muted'>주문 없음</p>";
+});
+</script>
+</body>
+</html>

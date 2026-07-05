@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>모루라이브 방송자</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <link rel="stylesheet" href="/style.css" />
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+<header>
+  <span>📱 모루라이브 방송자</span>
+  <span class="badge"><span class="liveDot"></span><span id="liveState">OFF</span> · <span id="viewerCount">0</span>명</span>
+</header>
+
+<main class="grid">
+  <section class="card">
+    <div class="videoBox">
+      <video id="preview" autoplay muted playsinline></video>
+    </div>
+    <p class="muted">Render HTTPS 주소에서 접속하면 모바일 카메라 권한이 안정적으로 작동합니다.</p>
+    <div class="row">
+      <button id="startBtn">방송 시작</button>
+      <button id="stopBtn" class="danger">방송 종료</button>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <button id="switchBtn" class="secondary">전/후면 전환</button>
+      <button id="muteBtn" class="secondary">마이크 OFF</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>실시간 주문</h2>
+    <div id="latestOrder" class="order muted">아직 주문이 없습니다.</div>
+    <h3>전체 주문</h3>
+    <div id="orders"></div>
+  </section>
+</main>
+
+<script>
+const socket = io();
+const preview = document.getElementById("preview");
+const peers = new Map();
+let localStream = null;
+let facingMode = "environment";
+let micEnabled = true;
+
+async function getStream() {
+  if (localStream) localStream.getTracks().forEach(t => t.stop());
+  localStream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode },
+    audio: true
+  });
+  localStream.getAudioTracks().forEach(t => t.enabled = micEnabled);
+  preview.srcObject = localStream;
+  return localStream;
+}
+
+async function startBroadcast() {
+  await getStream();
+  socket.emit("broadcaster:ready");
+}
+
+function stopBroadcast() {
+  socket.emit("broadcaster:stop");
+  peers.forEach(pc => pc.close());
+  peers.clear();
+  if (localStream) localStream.getTracks().forEach(t => t.stop());
+  localStream = null;
+  preview.srcObject = null;
+}
+
+document.getElementById("startBtn").onclick = startBroadcast;
+document.getElementById("stopBtn").onclick = stopBroadcast;
+
+document.getElementById("switchBtn").onclick = async () => {
+  facingMode = facingMode === "environment" ? "user" : "environment";
+  await getStream();
+  for (const [viewerId, pc] of peers.entries()) {
+    const videoTrack = localStream.getVideoTracks()[0];
+    const sender = pc.getSenders().find(s => s.track && s.track.kind === "video");
+    if (sender && videoTrack) sender.replaceTrack(videoTrack);
+  }
+};
+
+document.getElementById("muteBtn").onclick = () => {
+  micEnabled = !micEnabled;
+  if (localStream) localStream.getAudioTracks().forEach(t => t.enabled = micEnabled);
+  document.getElementById("muteBtn").textContent = micEnabled ? "마이크 OFF" : "마이크 ON";
+};
+
+socket.on("viewer:join", async ({ viewerId }) => {
+  if (!localStream) return;
+  const pc = new RTCPeerConnection({
+    iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+  });
+  peers.set(viewerId, pc);
+  localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+  pc.onicecandidate = e => {
+    if (e.candidate) socket.emit("webrtc:candidate", { targetId: viewerId, candidate: e.candidate });
+  };
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  socket.emit("webrtc:offer", { viewerId, offer });
+});
+
+socket.on("webrtc:answer", async ({ viewerId, answer }) => {
+  const pc = peers.get(viewerId);
+  if (pc) await pc.setRemoteDescription(answer);
+});
+
+socket.on("webrtc:candidate", async ({ fromId, candidate }) => {
+  const pc = peers.get(fromId);
+  if (pc) await pc.addIceCandidate(candidate);
+});
+
+socket.on("live:state", state => {
+  document.getElementById("viewerCount").textContent = state.viewerCount || 0;
+  document.getElementById("liveState").textContent = state.liveOnline ? "LIVE" : "OFF";
+});
+
+socket.on("orders:update", orders => {
+  document.getElementById("orders").innerHTML = orders.slice(0, 20).map(o => `
+    <div class="order">
+      <b>${o.handle}</b> · ${Number(o.total).toLocaleString()}원<br>
+      <span class="muted">${o.items.map(i => `${i.name} ${i.color} ${i.option} x${i.qty}`).join(", ")}</span>
+    </div>
+  `).join("") || "<p class='muted'>주문 없음</p>";
+});
+
+socket.on("order:new", order => {
+  if (navigator.vibrate) navigator.vibrate([200, 80, 200]);
+  document.getElementById("latestOrder").innerHTML = `
+    🔔 <b>${order.handle}</b>님 주문!<br>
+    ${Number(order.total).toLocaleString()}원<br>
+    <span class="muted">${order.items.map(i => `${i.name} ${i.option} x${i.qty}`).join(", ")}</span>
+  `;
+});
+</script>
+</body>
+</html>

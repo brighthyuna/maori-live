@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>모루라이브 시청</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="/style.css" />
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+<header>
+  <span>🛍 모루라이브</span>
+  <span class="badge"><span class="liveDot"></span><span id="liveState">OFF</span> · <span id="viewerCount">0</span>명</span>
+</header>
+
+<main class="grid">
+  <section class="card">
+    <h2 id="liveTitle">LIVE</h2>
+    <div class="videoBox landscape">
+      <video id="live" autoplay playsinline controls></video>
+    </div>
+    <p id="notice" class="muted">방송 연결 대기 중...</p>
+
+    <h3>채팅</h3>
+    <div id="chatList" style="max-height:210px; overflow:auto;"></div>
+    <div class="row">
+      <input id="chatHandle" placeholder="핸들" />
+      <input id="chatText" placeholder="채팅 입력" />
+      <button id="chatBtn">전송</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <input id="handle" placeholder="주문 핸들 예: moru123" />
+    <div class="tabs" id="tabs"></div>
+    <div id="products"></div>
+
+    <div class="fixedBottom">
+      <h2>장바구니</h2>
+      <div id="cart"></div>
+      <button id="orderBtn" style="width:100%;">주문서 작성</button>
+      <p id="result"></p>
+    </div>
+  </section>
+</main>
+
+<script>
+const socket = io();
+const video = document.getElementById("live");
+let pc = null;
+let broadcasterId = null;
+let products = [];
+let cart = [];
+let selectedCategory = "전체";
+
+function connectViewer() {
+  socket.emit("viewer:join");
+}
+
+socket.on("connect", connectViewer);
+socket.on("broadcast:online", connectViewer);
+socket.on("broadcast:offline", () => {
+  document.getElementById("notice").textContent = "방송이 아직 시작되지 않았습니다.";
+});
+
+socket.on("live:state", state => {
+  document.getElementById("viewerCount").textContent = state.viewerCount || 0;
+  document.getElementById("liveState").textContent = state.liveOnline ? "LIVE" : "OFF";
+});
+
+socket.on("settings:update", settings => {
+  document.getElementById("liveTitle").textContent = settings.liveTitle || "LIVE";
+  document.getElementById("notice").textContent = settings.notice || "";
+});
+
+socket.on("webrtc:offer", async ({ broadcasterId: bid, offer }) => {
+  broadcasterId = bid;
+  if (pc) pc.close();
+  pc = new RTCPeerConnection({
+    iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+  });
+
+  pc.ontrack = e => {
+    video.srcObject = e.streams[0];
+    document.getElementById("notice").textContent = "라이브 연결 완료";
+  };
+
+  pc.onicecandidate = e => {
+    if (e.candidate) socket.emit("webrtc:candidate", { targetId: broadcasterId, candidate: e.candidate });
+  };
+
+  await pc.setRemoteDescription(offer);
+  const answer = await pc.createAnswer();
+  await pc.setLocalDescription(answer);
+  socket.emit("webrtc:answer", { broadcasterId, answer });
+});
+
+socket.on("webrtc:candidate", async ({ candidate }) => {
+  if (pc) await pc.addIceCandidate(candidate);
+});
+
+socket.on("products:update", list => {
+  products = list;
+  renderTabs();
+  renderProducts();
+  renderCart();
+});
+
+function renderTabs() {
+  const cats = ["전체", ...Array.from(new Set(products.map(p => p.category || "기타")))];
+  document.getElementById("tabs").innerHTML = cats.map(c => `
+    <button class="${selectedCategory === c ? "active" : ""}" onclick="selectCat('${c}')">${c}</button>
+  `).join("");
+}
+
+function selectCat(c) {
+  selectedCategory = c;
+  renderTabs();
+  renderProducts();
+}
+
+function renderProducts() {
+  const list = selectedCategory === "전체" ? products : products.filter(p => p.category === selectedCategory);
+  document.getElementById("products").innerHTML = list.map(p => `
+    <div class="product">
+      ${p.imageUrl ? `<img class="thumb" src="${p.imageUrl}">` : `<div class="thumb">NO</div>`}
+      <div>
+        <b>${p.name}</b><br>
+        <span class="muted">${p.color || ""} ${p.option || ""} ${p.chest ? "· 가슴 " + p.chest : ""}</span><br>
+        ${Number(p.price).toLocaleString()}원 · 재고 ${p.stock}
+      </div>
+      <button onclick="addCart('${p.id}')" ${p.stock <= 0 ? "disabled" : ""}>담기</button>
+    </div>
+  `).join("") || "<p class='muted'>상품 없음</p>";
+}
+
+function addCart(id) {
+  const p = products.find(x => x.id === id);
+  if (!p || p.stock <= 0) return;
+  const existing = cart.find(x => x.productId === id);
+  if (existing) {
+    if (existing.qty >= p.stock) return alert("재고보다 많이 담을 수 없습니다.");
+    existing.qty += 1;
+  } else {
+    cart.push({ productId: id, qty: 1 });
+  }
+  renderCart();
+}
+
+function renderCart() {
+  const subtotal = cart.reduce((sum, item) => {
+    const p = products.find(x => x.id === item.productId);
+    return sum + (p ? p.price * item.qty : 0);
+  }, 0);
+  const count = cart.reduce((sum, item) => sum + item.qty, 0);
+  const shipping = count === 1 ? 4000 : 0;
+
+  document.getElementById("cart").innerHTML = cart.map(item => {
+    const p = products.find(x => x.id === item.productId);
+    if (!p) return "";
+    return `<div class="cart">
+      <b>${p.name}</b><br>
+      <span class="muted">${p.color} ${p.option} x ${item.qty}</span>
+      <button class="secondary" onclick="removeCart('${item.productId}')">삭제</button>
+    </div>`;
+  }).join("") + (cart.length ? `
+    <p><b>상품 ${count}개 · 결제예정 ${Number(subtotal + shipping).toLocaleString()}원</b></p>
+    <p class="muted">배송비: ${shipping.toLocaleString()}원</p>
+  ` : "<p class='muted'>담은 상품이 없습니다.</p>");
+}
+
+function removeCart(id) {
+  cart = cart.filter(x => x.productId !== id);
+  renderCart();
+}
+
+document.getElementById("orderBtn").onclick = async () => {
+  const handleValue = document.getElementById("handle").value.trim();
+  if (!handleValue) return alert("핸들을 입력해주세요.");
+  if (cart.length === 0) return alert("상품을 담아주세요.");
+
+  const res = await fetch("/api/orders", {
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({ handle: handleValue, items: cart })
+  });
+  const data = await res.json();
+
+  if (!res.ok) {
+    result.textContent = data.error || "주문 실패";
+    return;
+  }
+
+  cart = [];
+  renderCart();
+  result.innerHTML = `<b>주문 완료</b><br>주문번호 ${data.id}<br>입금액 ${Number(data.total).toLocaleString()}원`;
+};
+
+document.getElementById("chatBtn").onclick = () => {
+  socket.emit("chat:send", {
+    handle: document.getElementById("chatHandle").value || document.getElementById("handle").value || "손님",
+    text: document.getElementById("chatText").value
+  });
+  document.getElementById("chatText").value = "";
+};
+
+socket.on("chat:new", chat => {
+  const box = document.getElementById("chatList");
+  box.innerHTML += `<div class="chat"><b>${chat.handle}</b> ${chat.text}</div>`;
+  box.scrollTop = box.scrollHeight;
+});
+</script>
+</body>
+</html>

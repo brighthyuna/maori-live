@@ -19,6 +19,7 @@
       <video id="preview" autoplay muted playsinline></video>
     </div>
     <p class="muted">Render HTTPS 주소에서 접속하면 모바일 카메라 권한이 안정적으로 작동합니다.</p>
+    <div id="debugBox" class="order muted">대기 중입니다. 방송 시작을 누르면 카메라 권한 요청이 떠야 합니다.</div>
     <div class="row">
       <button id="startBtn">방송 시작</button>
       <button id="stopBtn" class="danger">방송 종료</button>
@@ -45,20 +46,76 @@ let localStream = null;
 let facingMode = "environment";
 let micEnabled = true;
 
+function setDebug(message) {
+  const box = document.getElementById("debugBox");
+  if (box) box.innerHTML = message;
+  console.log("[MORU]", message);
+}
+
 async function getStream() {
-  if (localStream) localStream.getTracks().forEach(t => t.stop());
-  localStream = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode },
-    audio: true
-  });
-  localStream.getAudioTracks().forEach(t => t.enabled = micEnabled);
-  preview.srcObject = localStream;
-  return localStream;
+  try {
+    setDebug("카메라 권한 요청 중... 권한 팝업이 뜨면 허용을 눌러주세요.");
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("이 브라우저는 카메라 송출을 지원하지 않습니다. Chrome 또는 Safari 최신 버전으로 열어주세요.");
+    }
+
+    if (localStream) localStream.getTracks().forEach(t => t.stop());
+
+    const constraintsList = [
+      { video: { facingMode: { ideal: facingMode } }, audio: true },
+      { video: true, audio: true },
+      { video: true, audio: false }
+    ];
+
+    let lastError = null;
+
+    for (const constraints of constraintsList) {
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    if (!localStream) throw lastError || new Error("카메라를 열 수 없습니다.");
+
+    localStream.getAudioTracks().forEach(t => t.enabled = micEnabled);
+    preview.srcObject = localStream;
+    await preview.play().catch(() => {});
+
+    setDebug("카메라 연결 성공. 이제 시청자 화면 /watch 를 열어주세요.");
+    return localStream;
+  } catch (err) {
+    const name = err && err.name ? err.name : "Error";
+    const msg = err && err.message ? err.message : String(err);
+
+    let help = "";
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+      help = "<br>해결: 브라우저 주소창 자물쇠 → 카메라/마이크 허용 후 새로고침";
+    } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      help = "<br>해결: 카메라가 있는 기기에서 열었는지 확인";
+    } else if (name === "NotReadableError" || name === "TrackStartError") {
+      help = "<br>해결: 다른 앱이 카메라를 사용 중이면 종료 후 새로고침";
+    } else if (location.protocol !== "https:" && location.hostname !== "localhost") {
+      help = "<br>해결: https:// 주소로 접속해야 합니다.";
+    }
+
+    setDebug("카메라 실행 실패: " + name + "<br>" + msg + help);
+    alert("카메라 실행 실패: " + name + "\\n" + msg);
+    throw err;
+  }
 }
 
 async function startBroadcast() {
-  await getStream();
-  socket.emit("broadcaster:ready");
+  try {
+    await getStream();
+    socket.emit("broadcaster:ready");
+    setDebug("방송 시작 완료. 시청자 화면에서 새로고침해보세요.");
+  } catch (err) {
+    // getStream에서 화면에 표시함
+  }
 }
 
 function stopBroadcast() {
@@ -75,7 +132,11 @@ document.getElementById("stopBtn").onclick = stopBroadcast;
 
 document.getElementById("switchBtn").onclick = async () => {
   facingMode = facingMode === "environment" ? "user" : "environment";
-  await getStream();
+  try {
+    await getStream();
+  } catch (err) {
+    return;
+  }
   for (const [viewerId, pc] of peers.entries()) {
     const videoTrack = localStream.getVideoTracks()[0];
     const sender = pc.getSenders().find(s => s.track && s.track.kind === "video");
